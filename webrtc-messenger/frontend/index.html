@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>WebRTC Messenger</title>
+</head>
+<body>
+  <h2>WebRTC Voice Call</h2>
+  <p>Your ID: <span id="myId">...</span></p>
+  <input id="peerId" placeholder="Enter peer ID" />
+  <button onclick="call()">CallCheck</button>
+  <button onclick="hangup()">Hang Up</button>
+  <audio id="remoteAudio" autoplay controls></audio>
+
+  <script>
+    // Определяем WebSocket URL автоматически
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const host = window.location.hostname === 'localhost' 
+      ? 'localhost:8080' 
+      : window.location.host.replace('frontend', 'server'); // важно: Render даёт разные поддомены
+
+    // Но лучше явно указать URL backend'а (см. ниже)
+    const WS_URL = protocol + '//' + (window.location.hostname === 'localhost' ? 'localhost:8080' : 'YOUR_RENDER_SERVER.onrender.com');
+
+    let pc;
+    const myIdEl = document.getElementById('myId');
+    const peerIdInput = document.getElementById('peerId');
+    const remoteAudio = document.getElementById('remoteAudio');
+
+    const config = {
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+    };
+
+    const ws = new WebSocket(WS_URL);
+
+    ws.onopen = () => console.log('Connected to signaling server');
+    ws.onerror = (err) => console.error('WS Error:', err);
+
+    ws.onmessage = async (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.type === 'id') {
+        myIdEl.textContent = msg.id;
+        return;
+      }
+
+      if (!pc) {
+        pc = new RTCPeerConnection(config);
+        pc.onicecandidate = (e) => {
+          if (e.candidate) {
+            ws.send(JSON.stringify({ to: msg.from, type: 'candidate', candidate: e.candidate }));
+          }
+        };
+        pc.ontrack = (e) => {
+          remoteAudio.srcObject = e.streams[0];
+        };
+        pc.addTransceiver('audio', { direction: 'recvonly' });
+      }
+
+      if (msg.type === 'offer') {
+        await pc.setRemoteDescription(new RTCSessionDescription(msg));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        ws.send(JSON.stringify({ to: msg.from, type: 'answer', sdp: answer }));
+      } else if (msg.type === 'answer') {
+        await pc.setRemoteDescription(new RTCSessionDescription(msg));
+      } else if (msg.type === 'candidate') {
+        await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+      }
+    };
+
+    async function call() {
+      const peerId = peerIdInput.value.trim();
+      if (!peerId) return alert('Enter peer ID');
+
+      pc = new RTCPeerConnection(config);
+      pc.onicecandidate = (e) => {
+        if (e.candidate) {
+          ws.send(JSON.stringify({ to: peerId, type: 'candidate', candidate: e.candidate }));
+        }
+      };
+      pc.ontrack = (e) => {
+        remoteAudio.srcObject = e.streams[0];
+      };
+
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach(track => pc.addTrack(track, stream));
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      ws.send(JSON.stringify({ to: peerId, type: 'offer', sdp: offer }));
+    }
+
+    function hangup() {
+      if (pc) {
+        pc.close();
+        pc = null;
+        remoteAudio.srcObject = null;
+      }
+    }
+  </script>
+</body>
+</html>
